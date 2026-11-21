@@ -64,21 +64,25 @@ order, [docs/PLAN.md](docs/PLAN.md) for the phase breakdown and
 go get github.com/oops1/go.264
 ```
 
-### Hardware encoding on Linux
+### Hardware encoding
 
 On amd64 and arm64 Linux the codec carries both backends itself, so there
 is nothing to import. Whenever a configuration allows, the encoder tries
-NVENC, then VA-API (Intel and AMD), then the processor. 32-bit Linux has
-no hardware backend, because purego does not run there.
+NVENC, then VA-API (Intel and AMD), then the processor. On macOS amd64 and
+arm64 it requires the system VideoToolbox hardware H.264 encoder, then
+falls back to the processor when hardware is unavailable or busy. Windows
+uses Media Foundation before the processor. Unsupported architectures use
+the processor directly.
 
-Both load their libraries at run time through purego, so the build stays
-`CGO_ENABLED=0`. purego reaches those libraries through the system's
-dynamic loader, which makes a Linux program that links go264
-dynamically linked against glibc, even without cgo. Where that matters - a
-`scratch` or Alpine image, a single static binary - build with
-`-tags go264_nohwaccel`: the backends are left out, the binary stays
+The hardware backends load system frameworks or driver libraries at run
+time through purego, so builds stay `CGO_ENABLED=0`. VideoToolbox and Media
+Foundation are system components. On Linux, purego reaches NVENC and
+VA-API through the system dynamic loader, which makes a program that links
+go264 dynamically linked against glibc even without cgo. For a `scratch`
+or Alpine image, or any fully static Linux binary, build with
+`-tags go264_nohwaccel`: the Linux backends are left out, the binary stays
 static, and the encoder always uses the processor. `ForceSoftware` in
-`EncoderConfig` does the same at run time for one encoder.
+`EncoderConfig` does the same at run time for one encoder on every platform.
 
 Before v1.9.0 the backends were the separate modules
 `github.com/oops1/go.264/hwaccel/vaapi` and `.../hwaccel/nvenc`. A program
@@ -111,23 +115,27 @@ got rather than assuming:
 
 ```go
 enc, err := go264.NewEncoder(cfg)
-// enc.Backend() is "vaapi", "nvenc", "mediafoundation" or "cpu"
+// enc.Backend() is "videotoolbox", "vaapi", "nvenc",
+// "mediafoundation" or "cpu"
 ```
 
 A hardware encoder carries the picture size, frame rate, GOP length and
 either a bitrate or a quantiser - and nothing else. With `BitrateKbps` set,
-NVENC and Media Foundation aim at that rate; without it they code every
-picture at `QP`. VA-API always codes at `QP` and ignores the bitrate. A
-`QP` of zero means 26 on all three. A Media Foundation transform that will
-not hold a constant quantiser is refused rather than left to choose a rate
-of its own. Entropy coding, the 8x8 transform, slices, the reference count
-and the search settings are the adapter's to choose. Any setting only the
-processor path implements - B pictures, the JVT scaling matrices,
-IntraRefresh, Trellis, long-term references, weighted prediction, temporal
-direct, deblocking control, the buffer model - keeps the encoder on the
-processor. ForceKeyFrame reaches the VA-API encoder, which starts a new GOP
-at the next picture; NVENC and Media Foundation do not honour it yet, so
-there a key frame comes only at the end of the GOP.
+NVENC, VideoToolbox and Media Foundation aim at that rate. Without it,
+NVENC and Media Foundation code every picture at `QP`; VideoToolbox uses
+the per-frame BaseFrameQP facility when the encoder exposes it, and on
+older encoders falls back to a bitrate derived from the requested `QP`.
+VA-API always codes at `QP` and ignores the bitrate. A `QP` of zero means
+26 on every backend. A Media Foundation transform that will not hold a
+constant quantiser is refused rather than left to choose a rate of its
+own. Entropy coding, the 8x8 transform, slices, the reference count and the
+search settings are the adapter's to choose. Any setting only the processor
+path implements - B pictures, the JVT scaling matrices, IntraRefresh,
+Trellis, long-term references, weighted prediction, temporal direct,
+deblocking control, the buffer model - keeps the encoder on the processor.
+ForceKeyFrame reaches the VideoToolbox and VA-API encoders, which start a
+new GOP at the next picture; NVENC and Media Foundation do not honour it
+yet, so there a key frame comes only at the end of the GOP.
 
 Every IDR carries the sequence and picture parameter sets whichever path
 produced it: the processor encoder always writes them, and if a hardware

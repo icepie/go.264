@@ -57,6 +57,9 @@ GitHub repository.
                                  (Intel QSV, NVENC, AMD VCN through vendor
                                  MFTs, D3D11 surfaces), registered by
                                  hwaccel_windows.go in the root
+        videotoolbox/            macOS VideoToolbox H.264 through purego,
+                                 using pooled NV12 CVPixelBuffers; registered
+                                 by hwaccel_darwin.go in the root
         nvenc/                   NVENC via purego dlopen, 64-bit Linux
         vaapi/                   VA-API via purego dlopen (libva), 64-bit
                                  Linux; both registered by hwaccel_linux.go
@@ -102,17 +105,19 @@ The public Encoder/Decoder are facades over two engines:
   is silent and only downgrades to CPU. `Config.ForceSoftware` pins the
   CPU path for testing and reproducibility.
 - All hardware bindings are CGO-free: on Windows through
-  `golang.org/x/sys/windows` syscalls into Media Foundation COM; on
-  Linux through `purego` dlopen of libnvidia-encode and libva; missing
-  libraries simply fail the probe. purego is the one dependency of the
-  module, and it makes a Linux binary dynamically linked against glibc;
-  the `go264_nohwaccel` tag drops both backends and keeps it static.
+  `golang.org/x/sys/windows` syscalls into Media Foundation COM; on macOS
+  through `purego` calls into VideoToolbox, CoreVideo and CoreMedia; on
+  Linux through `purego` dlopen of libnvidia-encode and libva. Missing
+  frameworks, libraries or hardware make the probe fail. Linux purego
+  driver loading makes a binary dynamically linked against glibc; the
+  `go264_nohwaccel` tag drops those Linux backends and keeps it static.
 - The CPU path is the reference: every stream an encoder backend emits
   must decode with the CPU decoder in tests, and hardware decoder output
   is PSNR-compared against CPU decoder output on the same stream.
-- CI has no GPUs, so hardware backends are covered by mock-based unit
-  tests (interface conformance, probe/fallback logic) plus a manual
-  `go264 selftest` CLI command for real-hardware verification.
+- CI without hardware covers backend-independent packet conversion,
+  interface conformance and probe/fallback logic. Platform hardware smoke
+  tests encode multiple frames, force an IDR and verify SPS/PPS on real
+  devices when available.
 
 ## SIMD strategy
 
