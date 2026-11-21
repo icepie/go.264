@@ -17,6 +17,11 @@ import (
 
 var ErrClosed = errors.New("go264: use of a closed codec")
 
+// ErrHeadersUnavailable means the active hardware encoder has not emitted
+// sequence and picture parameter sets yet. Software encoder headers are
+// available immediately after construction.
+var ErrHeadersUnavailable = errors.New("go264: encoder headers are not available yet")
+
 var ErrOverLimit = decoder.ErrOverLimit
 
 var ErrFrameSize = encoder.ErrFrameSize
@@ -300,6 +305,27 @@ func NewEncoder(cfg EncoderConfig) (*Encoder, error) {
 }
 
 func (e *Encoder) Backend() string { return e.backend }
+
+// Headers returns the current Annex-B sequence and picture parameter sets
+// without encoding or advancing a picture. Software encoder headers are
+// available immediately. A hardware encoder may return ErrHeadersUnavailable
+// until its first packet carrying SPS and PPS has been encoded.
+func (e *Encoder) Headers() ([]byte, error) {
+	if e.closed {
+		return nil, ErrClosed
+	}
+	if e.cpu != nil {
+		return e.cpu.Headers()
+	}
+	if len(e.sps) == 0 || len(e.pps) == 0 {
+		return nil, ErrHeadersUnavailable
+	}
+	out := make([]byte, 0, 8+len(e.sps)+len(e.pps))
+	out = append(out, 0, 0, 0, 1)
+	out = append(out, e.sps...)
+	out = append(out, 0, 0, 0, 1)
+	return append(out, e.pps...), nil
+}
 
 func (e *Encoder) Encode(i420 []byte) ([]byte, error) {
 	if e.closed {

@@ -128,6 +128,34 @@ func (silentEncoder) Encode(i420 []byte) ([]byte, error) { return nil, nil }
 func (silentEncoder) Drain() ([]byte, error)             { return nil, nil }
 func (silentEncoder) Close() error                       { return nil }
 
+func TestHardwareHeadersBecomeAvailableAfterParameterSets(t *testing.T) {
+	e := &Encoder{hw: silentEncoder{}, backend: "fake"}
+	if _, err := e.Headers(); err != ErrHeadersUnavailable {
+		t.Fatalf("Headers before parameter sets returned %v", err)
+	}
+
+	software, err := NewEncoder(EncoderConfig{Width: 64, Height: 48, QP: 26, ForceSoftware: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer software.Close()
+	packet, err := software.Encode(pattern(64, 48, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.fromHardware(packet, nil); err != nil {
+		t.Fatal(err)
+	}
+	headers, err := e.Headers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if countUnits(headers, nal.TypeSPS) != 1 || countUnits(headers, nal.TypePPS) != 1 ||
+		countUnits(headers, nal.TypeSliceIDR) != 0 {
+		t.Fatalf("cached hardware headers contain unexpected NAL units: % x", headers)
+	}
+}
+
 func TestForceKeyFrameReachesAHardwareEncoderThatCanDoIt(t *testing.T) {
 	hw := &forcingEncoder{}
 	e := &Encoder{hw: hw, backend: "fake"}

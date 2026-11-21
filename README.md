@@ -4,6 +4,10 @@
 
 H.264/AVC encoder and decoder in pure Go. No cgo, ever.
 
+This fork is maintained by the RDev project for its low-latency remote
+desktop stream. It keeps the upstream module path for drop-in `replace`
+directives while adding APIs only after standards-compatible bitstream tests.
+
 - **CGO-free.** Builds and passes its full test suite with `CGO_ENABLED=0` on
   every supported platform. No C toolchain, no shared-library link step.
 - **Verified against a reference implementation.** The decoder reproduces
@@ -157,6 +161,11 @@ if err != nil {
 defer enc.Close()
 
 packet, err := enc.Encode(i420Frame)
+
+// Software encoder SPS/PPS are available without consuming a picture.
+// Hardware encoders may return ErrHeadersUnavailable until their first
+// packet carrying parameter sets has been encoded.
+headers, err := enc.Headers()
 ```
 
 ```go

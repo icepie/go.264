@@ -4,6 +4,8 @@ import (
 	"image"
 	"math"
 	"testing"
+
+	"github.com/oops1/go.264/internal/nal"
 )
 
 func pattern(w, h, t int) []byte {
@@ -96,6 +98,44 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSoftwareEncoderHeadersAreAvailableBeforeTheFirstPicture(t *testing.T) {
+	enc, err := NewEncoder(EncoderConfig{Width: 64, Height: 48, QP: 26, ForceSoftware: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enc.Close()
+
+	headers, err := enc.Headers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sps, pps, pictures int
+	for _, unit := range nal.SplitAnnexB(headers) {
+		if len(unit) == 0 {
+			continue
+		}
+		switch nal.Type(unit[0] & 0x1f) {
+		case nal.TypeSPS:
+			sps++
+		case nal.TypePPS:
+			pps++
+		case nal.TypeSliceIDR, nal.TypeSliceNonIDR:
+			pictures++
+		}
+	}
+	if sps != 1 || pps != 1 || pictures != 0 {
+		t.Fatalf("Headers contained %d SPS, %d PPS and %d pictures", sps, pps, pictures)
+	}
+
+	packet, err := enc.Encode(pattern(64, 48, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if countUnits(packet, nal.TypeSliceIDR) != 1 {
+		t.Fatal("reading headers advanced the encoder past its first IDR picture")
+	}
+}
+
 func TestClosedCodecsRefuseWork(t *testing.T) {
 	enc, err := NewEncoder(EncoderConfig{Width: 32, Height: 32, QP: 26, ForceSoftware: true})
 	if err != nil {
@@ -109,6 +149,9 @@ func TestClosedCodecsRefuseWork(t *testing.T) {
 	}
 	if _, err := enc.Encode(make([]byte, 32*32*3/2)); err != ErrClosed {
 		t.Errorf("Encode after Close returned %v", err)
+	}
+	if _, err := enc.Headers(); err != ErrClosed {
+		t.Errorf("Headers after Close returned %v", err)
 	}
 
 	dec := NewDecoderWithConfig(DecoderConfig{ForceSoftware: true})
