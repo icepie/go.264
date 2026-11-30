@@ -7,7 +7,11 @@ import "github.com/oops1/go.264/internal/hwaccel"
 const backendName = "nvenc"
 
 func Backend() hwaccel.Backend {
-	return hwaccel.Backend{Name: backendName, ProbeEncode: probeEncode}
+	return hwaccel.Backend{
+		Name:             backendName,
+		ProbeEncode:      probeEncode,
+		ProbeEncodeError: probeEncodeError,
+	}
 }
 
 type registeredEncoder struct {
@@ -22,28 +26,51 @@ func rateControl(p hwaccel.EncoderParams) (bitrate, qp int) {
 }
 
 func probeEncode(p hwaccel.EncoderParams) (hwaccel.Encoder, bool) {
-	if !Available() {
+	enc, err := probeEncodeError(p)
+	if err != nil {
 		return nil, false
+	}
+	return enc, true
+}
+
+func probeEncodeError(p hwaccel.EncoderParams) (hwaccel.Encoder, error) {
+	if err := loadEncodeLibrary(); err != nil {
+		return nil, err
+	}
+	if err := LoadCUDA(); err != nil {
+		return nil, err
 	}
 	num, den := p.FPSNum, p.FPSDen
 	if num <= 0 || den <= 0 {
 		num, den = 30, 1
 	}
 	bitrate, qp := rateControl(p)
-	enc, err := Open(Config{
-		Width:                p.Width,
-		Height:               p.Height,
-		FPSNum:               num,
-		FPSDen:               den,
-		BitrateBitsPerSecond: bitrate,
-		QP:                   qp,
-		GOPLength:            p.GOPSize,
-		Profile:              ProfileMain,
-	})
+	count, err := DeviceCount()
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
-	return &registeredEncoder{enc: enc}, true
+	if count <= 0 {
+		return nil, CUDAErrorNoDevice
+	}
+	var lastErr error
+	for ordinal := 0; ordinal < count; ordinal++ {
+		enc, err := Open(Config{
+			Width:                p.Width,
+			Height:               p.Height,
+			FPSNum:               num,
+			FPSDen:               den,
+			BitrateBitsPerSecond: bitrate,
+			QP:                   qp,
+			GOPLength:            p.GOPSize,
+			Profile:              ProfileMain,
+			DeviceOrdinal:        ordinal,
+		})
+		if err == nil {
+			return &registeredEncoder{enc: enc}, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
 }
 
 func (r *registeredEncoder) Encode(i420 []byte) ([]byte, error) { return r.enc.Encode(i420) }
@@ -51,3 +78,5 @@ func (r *registeredEncoder) Encode(i420 []byte) ([]byte, error) { return r.enc.E
 func (r *registeredEncoder) Drain() ([]byte, error) { return r.enc.Drain() }
 
 func (r *registeredEncoder) Close() error { return r.enc.Close() }
+
+func (r *registeredEncoder) ForceKeyFrame() { r.enc.ForceKeyFrame() }

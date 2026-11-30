@@ -120,8 +120,18 @@ func (e Entrypoint) String() string {
 type ConfigAttribType int32
 
 const (
-	ConfigAttribRTFormat    ConfigAttribType = 0
-	ConfigAttribRateControl ConfigAttribType = 5
+	ConfigAttribRTFormat         ConfigAttribType = 0
+	ConfigAttribRateControl      ConfigAttribType = 5
+	ConfigAttribEncPackedHeaders ConfigAttribType = 10
+)
+
+const AttribNotSupported uint32 = 0x80000000
+
+const (
+	PackedHeaderNone     uint32 = 0x00000000
+	PackedHeaderSequence uint32 = 0x00000001
+	PackedHeaderPicture  uint32 = 0x00000002
+	PackedHeaderSlice    uint32 = 0x00000004
 )
 
 const RTFormatYUV420 uint32 = 0x00000001
@@ -139,11 +149,28 @@ const FourCCNV12 uint32 = 0x3231564e
 type BufferType int32
 
 const (
-	BufferTypeEncCoded             BufferType = 21
-	BufferTypeEncSequenceParameter BufferType = 22
-	BufferTypeEncPictureParameter  BufferType = 23
-	BufferTypeEncSliceParameter    BufferType = 24
+	BufferTypeEncCoded                 BufferType = 21
+	BufferTypeEncSequenceParameter     BufferType = 22
+	BufferTypeEncPictureParameter      BufferType = 23
+	BufferTypeEncSliceParameter        BufferType = 24
+	BufferTypeEncPackedHeaderParameter BufferType = 25
+	BufferTypeEncPackedHeaderData      BufferType = 26
+	BufferTypeEncMiscParameter         BufferType = 27
 )
+
+const (
+	EncPackedHeaderSequence uint32 = 1
+	EncPackedHeaderPicture  uint32 = 2
+	EncPackedHeaderSlice    uint32 = 3
+)
+
+type EncPackedHeaderParameterBuffer struct {
+	Type              uint32
+	BitLength         uint32
+	HasEmulationBytes uint8
+	_                 [3]byte
+	vaReserved        [4]uint32
+}
 
 type GenericValueType int32
 

@@ -128,6 +128,9 @@ type EncoderFormat struct {
 	BitrateBitsPerSecond int
 	Profile              uint32
 	QP                   int
+	GOPSize              int
+	LowLatency           bool
+	AllowBitrateFallback bool
 }
 
 func (f EncoderFormat) baseType(subtype GUID) (*MediaType, error) {
@@ -161,23 +164,35 @@ func (f EncoderFormat) baseType(subtype GUID) (*MediaType, error) {
 }
 
 func (f EncoderFormat) OutputType() (*MediaType, error) {
+	return f.OutputTypeWithProfile(f.Profile)
+}
+
+func (f EncoderFormat) OutputTypeWithProfile(profile uint32) (*MediaType, error) {
 	mt, err := f.baseType(MFVideoFormatH264)
 	if err != nil {
 		return nil, err
 	}
-	if err := mt.SetUint32(&MFMTAvgBitrate, uint32(f.BitrateBitsPerSecond)); err != nil {
-		mt.Release()
-		return nil, err
+	if f.BitrateBitsPerSecond > 0 {
+		if err := mt.SetUint32(&MFMTAvgBitrate, uint32(f.BitrateBitsPerSecond)); err != nil {
+			mt.Release()
+			return nil, err
+		}
 	}
-	if err := mt.SetUint32(&MFMTMpeg2Profile, f.Profile); err != nil {
-		mt.Release()
-		return nil, err
+	if profile != 0 {
+		if err := mt.SetUint32(&MFMTMpeg2Profile, profile); err != nil {
+			mt.Release()
+			return nil, err
+		}
 	}
 	return mt, nil
 }
 
 func (f EncoderFormat) InputType() (*MediaType, error) {
-	return f.baseType(MFVideoFormatNV12)
+	return f.InputTypeWithSubtype(MFVideoFormatNV12)
+}
+
+func (f EncoderFormat) InputTypeWithSubtype(subtype GUID) (*MediaType, error) {
+	return f.baseType(subtype)
 }
 
 type VideoOffset struct {

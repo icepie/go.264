@@ -54,9 +54,10 @@ type Picture struct {
 }
 
 type Backend struct {
-	Name        string
-	ProbeEncode func(EncoderParams) (Encoder, bool)
-	ProbeDecode func(DecoderParams) (Decoder, bool)
+	Name             string
+	ProbeEncode      func(EncoderParams) (Encoder, bool)
+	ProbeEncodeError func(EncoderParams) (Encoder, error)
+	ProbeDecode      func(DecoderParams) (Decoder, bool)
 }
 
 var (
@@ -107,16 +108,37 @@ func Available() []string {
 	return out
 }
 
+type ProbeFailure struct {
+	Backend string
+	Err     error
+}
+
 func OpenEncoder(p EncoderParams) (Encoder, string, bool) {
+	enc, name, _, ok := OpenEncoderDetailed(p)
+	return enc, name, ok
+}
+
+func OpenEncoderDetailed(p EncoderParams) (Encoder, string, []ProbeFailure, bool) {
+	var failures []ProbeFailure
 	for _, b := range snapshot() {
+		if b.ProbeEncodeError != nil {
+			enc, err := b.ProbeEncodeError(p)
+			if err == nil && enc != nil {
+				return enc, b.Name, failures, true
+			}
+			if err != nil {
+				failures = append(failures, ProbeFailure{Backend: b.Name, Err: err})
+			}
+			continue
+		}
 		if b.ProbeEncode == nil {
 			continue
 		}
 		if enc, ok := b.ProbeEncode(p); ok {
-			return enc, b.Name, true
+			return enc, b.Name, failures, true
 		}
 	}
-	return nil, "", false
+	return nil, "", failures, false
 }
 
 func OpenDecoder(p DecoderParams) (Decoder, string, bool) {

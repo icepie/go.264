@@ -23,6 +23,7 @@ func TestStructSizes(t *testing.T) {
 		{"CodedBufferSegment", unsafe.Sizeof(CodedBufferSegment{}), 48},
 		{"ImageFormat", unsafe.Sizeof(ImageFormat{}), 48},
 		{"Image", unsafe.Sizeof(Image{}), 120},
+		{"EncPackedHeaderParameterBuffer", unsafe.Sizeof(EncPackedHeaderParameterBuffer{}), 28},
 	}
 	for _, c := range cases {
 		if c.got != c.want {
@@ -474,6 +475,9 @@ func TestWellKnownConstants(t *testing.T) {
 		{"BufferTypeEncSequenceParameter", int64(BufferTypeEncSequenceParameter), 22},
 		{"BufferTypeEncPictureParameter", int64(BufferTypeEncPictureParameter), 23},
 		{"BufferTypeEncSliceParameter", int64(BufferTypeEncSliceParameter), 24},
+		{"BufferTypeEncPackedHeaderParameter", int64(BufferTypeEncPackedHeaderParameter), 25},
+		{"BufferTypeEncPackedHeaderData", int64(BufferTypeEncPackedHeaderData), 26},
+		{"ConfigAttribEncPackedHeaders", int64(ConfigAttribEncPackedHeaders), 10},
 		{"InvalidID", int64(InvalidID), 0xffffffff},
 		{"Progressive", int64(Progressive), 0x1},
 	}

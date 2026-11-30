@@ -55,14 +55,21 @@ func describeActivate(act unknown) TransformDescription {
 	return d
 }
 
-const enumAllTransforms = MFTEnumFlagSyncMFT | MFTEnumFlagAsyncMFT | MFTEnumFlagHardware | MFTEnumFlagSortAndFilter
+const (
+	enumAllTransforms      = MFTEnumFlagSyncMFT | MFTEnumFlagAsyncMFT | MFTEnumFlagHardware | MFTEnumFlagSortAndFilter
+	enumHardwareTransforms = MFTEnumFlagHardware | MFTEnumFlagSortAndFilter
+)
 
 func enumActivates(category GUID, input, output *MFTRegisterTypeInfo, visit func(unknown) bool) error {
+	return enumActivatesWithFlags(category, enumAllTransforms, input, output, visit)
+}
+
+func enumActivatesWithFlags(category GUID, flags uint32, input, output *MFTRegisterTypeInfo, visit func(unknown) bool) error {
 	var array unsafe.Pointer
 	var count uint32
 	r, _, _ := procMFTEnumEx.Call(
 		uintptr(unsafe.Pointer(&category)),
-		uintptr(enumAllTransforms),
+		uintptr(flags),
 		uintptr(unsafe.Pointer(input)),
 		uintptr(unsafe.Pointer(output)),
 		uintptr(unsafe.Pointer(&array)),

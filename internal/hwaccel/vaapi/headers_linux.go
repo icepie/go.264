@@ -3,6 +3,7 @@
 package vaapi
 
 import (
+	"github.com/oops1/go.264/internal/bits"
 	"github.com/oops1/go.264/internal/nal"
 	"github.com/oops1/go.264/internal/syntax"
 )
@@ -43,23 +44,68 @@ func (e *Encoder) pictureParameterSet() *syntax.PPS {
 	}
 }
 
-func (e *Encoder) parameterSets() ([]byte, error) {
+func (e *Encoder) ensureParameterSets() error {
 	if e.headers != nil {
-		return e.headers, nil
+		return nil
 	}
 	sps := e.sequenceParameterSet()
 	spsRBSP, err := syntax.WriteSPS(sps)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	ppsRBSP, err := syntax.WritePPS(e.pictureParameterSet(), func(uint32) *syntax.SPS { return sps })
+	pps := e.pictureParameterSet()
+	ppsRBSP, err := syntax.WritePPS(pps, func(uint32) *syntax.SPS { return sps })
 	if err != nil {
+		return err
+	}
+	e.sps = sps
+	e.pps = pps
+	e.spsAnnexB = nal.AppendAnnexB(nil, nal.Unit{Header: nal.Header{RefIDC: 3, Type: nal.TypeSPS}, RBSP: spsRBSP}, true)
+	e.ppsAnnexB = nal.AppendAnnexB(nil, nal.Unit{Header: nal.Header{RefIDC: 3, Type: nal.TypePPS}, RBSP: ppsRBSP}, true)
+	out := make([]byte, 0, len(e.spsAnnexB)+len(e.ppsAnnexB))
+	out = append(out, e.spsAnnexB...)
+	out = append(out, e.ppsAnnexB...)
+	e.headers = out
+	return nil
+}
+
+func (e *Encoder) parameterSets() ([]byte, error) {
+	if err := e.ensureParameterSets(); err != nil {
 		return nil, err
 	}
-	out := nal.AppendAnnexB(nil, nal.Unit{Header: nal.Header{RefIDC: 3, Type: nal.TypeSPS}, RBSP: spsRBSP}, true)
-	out = nal.AppendAnnexB(out, nal.Unit{Header: nal.Header{RefIDC: 3, Type: nal.TypePPS}, RBSP: ppsRBSP}, true)
-	e.headers = out
-	return out, nil
+	return e.headers, nil
+}
+
+func (e *Encoder) packedSliceHeader(isIDR bool) ([]byte, uint32, error) {
+	if err := e.ensureParameterSets(); err != nil {
+		return nil, 0, err
+	}
+	w := bits.NewWriterSize(32)
+	// Annex-B 4-byte start code.
+	w.WriteBits(0x00000001, 32)
+	var nalHeader uint32
+	h := &syntax.SliceHeader{
+		FirstMBInSlice: 0,
+		PPSID:          0,
+		FrameNum:       e.frameNum,
+		PicOrderCntLsb: uint32(e.picOrderCnt()),
+	}
+	if isIDR {
+		nalHeader = (3 << 5) | uint32(nal.TypeSliceIDR)
+		h.SliceType = syntax.SliceI
+		h.IDR = true
+		h.IDRPicID = uint32(e.idrPicID)
+		h.NalRefIDC = 3
+	} else {
+		nalHeader = (2 << 5) | uint32(nal.TypeSliceNonIDR)
+		h.SliceType = syntax.SliceP
+		h.NalRefIDC = 2
+	}
+	w.WriteBits(nalHeader, 8)
+	if err := syntax.WriteSliceHeader(w, h, e.sps, e.pps); err != nil {
+		return nil, 0, err
+	}
+	return w.Bytes(), uint32(w.BitsWritten()), nil
 }
 
 func carriesParameterSets(pkt []byte) bool {

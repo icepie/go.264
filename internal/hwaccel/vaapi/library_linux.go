@@ -26,6 +26,7 @@ var (
 	vaQueryVendorString      func(uintptr) string
 	vaMaxNumEntrypoints      func(uintptr) int32
 	vaQueryConfigEntrypoints func(uintptr, int32, unsafe.Pointer, *int32) int32
+	vaGetConfigAttributes    func(uintptr, int32, int32, unsafe.Pointer, int32) int32
 	vaCreateConfig           func(uintptr, int32, int32, unsafe.Pointer, int32, *uint32) int32
 	vaDestroyConfig          func(uintptr, uint32) int32
 	vaCreateSurfaces         func(uintptr, uint32, uint32, uint32, unsafe.Pointer, uint32, unsafe.Pointer, uint32) int32
@@ -74,6 +75,7 @@ func loadLibrary() error {
 		purego.RegisterLibFunc(&vaQueryVendorString, core, "vaQueryVendorString")
 		purego.RegisterLibFunc(&vaMaxNumEntrypoints, core, "vaMaxNumEntrypoints")
 		purego.RegisterLibFunc(&vaQueryConfigEntrypoints, core, "vaQueryConfigEntrypoints")
+		purego.RegisterLibFunc(&vaGetConfigAttributes, core, "vaGetConfigAttributes")
 		purego.RegisterLibFunc(&vaCreateConfig, core, "vaCreateConfig")
 		purego.RegisterLibFunc(&vaDestroyConfig, core, "vaDestroyConfig")
 		purego.RegisterLibFunc(&vaCreateSurfaces, core, "vaCreateSurfaces")

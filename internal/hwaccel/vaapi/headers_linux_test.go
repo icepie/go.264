@@ -112,3 +112,51 @@ func TestParameterSetsGoInFrontOfAnIDRThatHasNone(t *testing.T) {
 		t.Fatal("an IDR that already carried parameter sets was given a second pair")
 	}
 }
+
+func TestPackedSliceHeaderStartsWithValidNALAndParses(t *testing.T) {
+	e := headerTestEncoder(ProfileH264Main, false, 1920, 1080)
+	e.gopLength = 30
+	for _, tc := range []struct {
+		isIDR       bool
+		frameNum    uint32
+		idrPicID    uint16
+		gopPos      int
+		wantNALByte byte
+	}{
+		{true, 0, 0, 0, 0x65},
+		{false, 1, 1, 1, 0x41},
+		{false, 2, 1, 2, 0x41},
+	} {
+		e.frameNum = tc.frameNum
+		e.idrPicID = tc.idrPicID
+		e.gopPos = tc.gopPos
+		data, bits, err := e.packedSliceHeader(tc.isIDR)
+		if err != nil {
+			t.Fatalf("packedSliceHeader(%v): %v", tc.isIDR, err)
+		}
+		if len(data) < 6 || data[0] != 0 || data[1] != 0 || data[2] != 0 || data[3] != 1 {
+			t.Fatalf("packedSliceHeader(%v) missing start code: % x", tc.isIDR, data)
+		}
+		if data[4] != tc.wantNALByte {
+			t.Fatalf("packedSliceHeader(%v) NAL header = 0x%02x, want 0x%02x", tc.isIDR, data[4], tc.wantNALByte)
+		}
+		if bits <= 40 || int((bits+7)/8) != len(data) {
+			t.Fatalf("packedSliceHeader(%v) bit length = %d for %d bytes", tc.isIDR, bits, len(data))
+		}
+	}
+}
+
+func TestSelectRateControlPrefersCQPThenFallbacks(t *testing.T) {
+	if got := selectRateControl(RCCQP | RCVBR | RCCBR); got != RCCQP {
+		t.Fatalf("selectRateControl(CQP|VBR|CBR) = 0x%x, want CQP", got)
+	}
+	if got := selectRateControl(RCVBR | RCCBR); got != RCVBR {
+		t.Fatalf("selectRateControl(VBR|CBR) = 0x%x, want VBR", got)
+	}
+	if got := selectRateControl(RCCBR); got != RCCBR {
+		t.Fatalf("selectRateControl(CBR) = 0x%x, want CBR", got)
+	}
+	if got := selectRateControl(AttribNotSupported); got != RCCQP {
+		t.Fatalf("selectRateControl(not supported) = 0x%x, want CQP default", got)
+	}
+}

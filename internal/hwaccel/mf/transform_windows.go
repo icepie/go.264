@@ -119,6 +119,13 @@ func (t *Transform) ProcessOutput(buffers []MFTOutputDataBuffer) (uint32, HRESUL
 	return status, code
 }
 
+func (t *Transform) InputAvailableType(stream, index uint32) (unsafe.Pointer, HRESULT) {
+	var out unsafe.Pointer
+	code := hr(t.obj.p, transformGetInputAvailableType,
+		uintptr(stream), uintptr(index), uintptr(unsafe.Pointer(&out)))
+	return out, code
+}
+
 func (t *Transform) OutputAvailableType(stream, index uint32) (unsafe.Pointer, HRESULT) {
 	var out unsafe.Pointer
 	code := hr(t.obj.p, transformGetOutputAvailableType,

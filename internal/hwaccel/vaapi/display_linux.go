@@ -96,6 +96,11 @@ type profileChoice struct {
 	baseline bool
 }
 
+type encodeCandidate struct {
+	choice     profileChoice
+	entrypoint Entrypoint
+}
+
 var candidateProfiles = []profileChoice{
 	{ProfileH264Main, false},
 	{ProfileH264High, false},
@@ -104,12 +109,13 @@ var candidateProfiles = []profileChoice{
 
 var encodeEntrypoints = []Entrypoint{EntrypointEncSlice, EntrypointEncSliceLP}
 
-func (d *display) findEncodeProfile() (profileChoice, Entrypoint, error) {
+func (d *display) findEncodeCandidates() ([]encodeCandidate, error) {
 	max := vaMaxNumEntrypoints(d.handle)
 	if max <= 0 {
 		max = 32
 	}
 	entrypoints := make([]int32, max)
+	var out []encodeCandidate
 	for _, want := range encodeEntrypoints {
 		for _, cand := range candidateProfiles {
 			n := int32(len(entrypoints))
@@ -122,24 +128,65 @@ func (d *display) findEncodeProfile() (profileChoice, Entrypoint, error) {
 			}
 			for _, e := range entrypoints[:n] {
 				if Entrypoint(e) == want {
-					return cand, want, nil
+					out = append(out, encodeCandidate{choice: cand, entrypoint: want})
+					break
 				}
 			}
 		}
 	}
-	return profileChoice{}, 0, errors.New("no H.264 encode entry point was found")
+	if len(out) == 0 {
+		return nil, errors.New("no H.264 encode entry point was found")
+	}
+	return out, nil
 }
 
-func (d *display) createConfig(profile Profile, entry Entrypoint) (uint32, error) {
-	attribs := [2]ConfigAttrib{
-		{Type: ConfigAttribRTFormat, Value: RTFormatYUV420},
-		{Type: ConfigAttribRateControl, Value: RCCQP},
+func (d *display) findEncodeProfile() (profileChoice, Entrypoint, error) {
+	candidates, err := d.findEncodeCandidates()
+	if err != nil {
+		return profileChoice{}, 0, err
 	}
-	var cfg uint32
-	err := check("vaCreateConfig", vaCreateConfig(d.handle, int32(profile), int32(entry),
+	return candidates[0].choice, candidates[0].entrypoint, nil
+}
+
+func selectRateControl(supported uint32) uint32 {
+	if supported == 0 || supported == AttribNotSupported {
+		return RCCQP
+	}
+	for _, mode := range []uint32{RCCQP, RCVBR, RCCBR, RCNone} {
+		if supported&mode != 0 {
+			return mode
+		}
+	}
+	return RCCQP
+}
+
+func (d *display) createConfig(profile Profile, entry Entrypoint) (cfg uint32, packedHeaders uint32, rateControl uint32, err error) {
+	rateControl = RCCQP
+	if vaGetConfigAttributes != nil {
+		query := [2]ConfigAttrib{
+			{Type: ConfigAttribRateControl},
+			{Type: ConfigAttribEncPackedHeaders},
+		}
+		if Status(vaGetConfigAttributes(d.handle, int32(profile), int32(entry), unsafe.Pointer(&query[0]), int32(len(query)))) == StatusSuccess {
+			rateControl = selectRateControl(query[0].Value)
+			if query[1].Value != AttribNotSupported {
+				packedHeaders = query[1].Value & (PackedHeaderSequence | PackedHeaderPicture | PackedHeaderSlice)
+			}
+		}
+	}
+
+	attribs := make([]ConfigAttrib, 0, 3)
+	attribs = append(attribs,
+		ConfigAttrib{Type: ConfigAttribRTFormat, Value: RTFormatYUV420},
+		ConfigAttrib{Type: ConfigAttribRateControl, Value: rateControl},
+	)
+	if packedHeaders != 0 {
+		attribs = append(attribs, ConfigAttrib{Type: ConfigAttribEncPackedHeaders, Value: packedHeaders})
+	}
+	err = check("vaCreateConfig", vaCreateConfig(d.handle, int32(profile), int32(entry),
 		unsafe.Pointer(&attribs[0]), int32(len(attribs)), &cfg))
 	if err != nil {
-		return 0, err
+		return 0, 0, 0, err
 	}
-	return cfg, nil
+	return cfg, packedHeaders, rateControl, nil
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -152,9 +153,10 @@ type Encoder struct {
 	timestamp uint64
 	duration  uint64
 
-	pending bool
-	drained bool
-	closed  bool
+	forceIDR atomic.Bool
+	pending  bool
+	drained  bool
+	closed   bool
 }
 
 func (e *Encoder) Name() string { return e.name }
@@ -253,7 +255,7 @@ func (e *Encoder) configure(cfg Config) error {
 		return err
 	}
 
-	preset, err := e.presetConfig()
+	preset, presetGUID, tuning, err := e.presetConfig()
 	if err != nil {
 		return err
 	}
@@ -262,7 +264,7 @@ func (e *Encoder) configure(cfg Config) error {
 	initialize := NvEncInitializeParams{
 		Version:      NvEncInitializeParamsVersion,
 		EncodeGUID:   NvEncCodecH264GUID,
-		PresetGUID:   NvEncPresetP4GUID,
+		PresetGUID:   presetGUID,
 		EncodeWidth:  uint32(cfg.Width),
 		EncodeHeight: uint32(cfg.Height),
 		DarWidth:     uint32(cfg.Width),
@@ -271,8 +273,7 @@ func (e *Encoder) configure(cfg Config) error {
 		FrameRateDen: uint32(cfg.FPSDen),
 		EnablePTD:    1,
 		EncodeConfig: uintptr(unsafe.Pointer(&preset.PresetCfg)),
-		TuningInfo:   NvEncTuningInfoHighQuality,
-		BufferFormat: NvEncBufferFormatNV12,
+		TuningInfo:   tuning,
 	}
 	if err := e.call(e.fns.NvEncInitializeEncoder, "initialisation entry point",
 		e.session, uintptr(unsafe.Pointer(&initialize))); err != nil {
@@ -288,19 +289,57 @@ func (e *Encoder) configure(cfg Config) error {
 	return nil
 }
 
-func (e *Encoder) presetConfig() (*NvEncPresetConfig, error) {
-	preset := &NvEncPresetConfig{Version: NvEncPresetConfigVersion}
-	preset.PresetCfg.Version = NvEncConfigVersion
+func (e *Encoder) presetConfig() (*NvEncPresetConfig, GUID, NvEncTuningInfo, error) {
 	codecLow, codecHigh := guidWords(&NvEncCodecH264GUID)
-	presetLow, presetHigh := guidWords(&NvEncPresetP4GUID)
-	if err := e.call(e.fns.NvEncGetEncodePresetConfigEx, "preset entry point", e.session,
-		codecLow, codecHigh,
-		presetLow, presetHigh,
-		uintptr(NvEncTuningInfoHighQuality),
-		uintptr(unsafe.Pointer(preset))); err != nil {
-		return nil, err
+	var lastErr error
+
+	if e.fns.NvEncGetEncodePresetConfigEx != 0 {
+		candidates := []struct {
+			preset GUID
+			tuning NvEncTuningInfo
+		}{
+			{NvEncPresetP4GUID, NvEncTuningInfoLowLatency},
+			{NvEncPresetP1GUID, NvEncTuningInfoLowLatency},
+			{NvEncPresetP4GUID, NvEncTuningInfoHighQuality},
+		}
+		for _, cand := range candidates {
+			preset := &NvEncPresetConfig{Version: NvEncPresetConfigVersion}
+			preset.PresetCfg.Version = NvEncConfigVersion
+			presetGUID := cand.preset
+			presetLow, presetHigh := guidWords(&presetGUID)
+			err := e.call(e.fns.NvEncGetEncodePresetConfigEx, "preset entry point", e.session,
+				codecLow, codecHigh,
+				presetLow, presetHigh,
+				uintptr(cand.tuning),
+				uintptr(unsafe.Pointer(preset)))
+			if err == nil {
+				return preset, cand.preset, cand.tuning, nil
+			}
+			lastErr = err
+		}
 	}
-	return preset, nil
+
+	if e.fns.NvEncGetEncodePresetConfig != 0 {
+		for _, cand := range []GUID{NvEncPresetLowLatencyDefaultGUID, NvEncPresetDefaultGUID} {
+			preset := &NvEncPresetConfig{Version: NvEncPresetConfigVersion}
+			preset.PresetCfg.Version = NvEncConfigVersion
+			presetGUID := cand
+			presetLow, presetHigh := guidWords(&presetGUID)
+			err := e.call(e.fns.NvEncGetEncodePresetConfig, "legacy preset entry point", e.session,
+				codecLow, codecHigh,
+				presetLow, presetHigh,
+				uintptr(unsafe.Pointer(preset)))
+			if err == nil {
+				return preset, cand, NvEncTuningInfoUndefined, nil
+			}
+			lastErr = err
+		}
+	}
+
+	if lastErr == nil {
+		lastErr = errors.New("nvenc: the driver exposes no preset query entry point")
+	}
+	return nil, GUID{}, NvEncTuningInfoUndefined, lastErr
 }
 
 func (e *Encoder) applyRateControl(c *NvEncConfig, cfg Config) {
@@ -311,6 +350,10 @@ func (e *Encoder) applyRateControl(c *NvEncConfig, cfg Config) {
 	}
 	c.FrameIntervalP = 1
 	c.RCParams.Version = NvEncRCParamsVersion
+	c.RCParams.SetEnableLookahead(false)
+	c.RCParams.LookaheadDepth = 0
+	c.RCParams.SetZeroReorderDelay(true)
+	c.RCParams.MultiPass = NvEncMultiPassDisabled
 	switch {
 	case cfg.BitrateBitsPerSecond > 0:
 		c.RCParams.RateControlMode = NvEncParamsRCVBR
@@ -323,6 +366,7 @@ func (e *Encoder) applyRateControl(c *NvEncConfig, cfg Config) {
 	}
 	h264 := c.EncodeCodecConfig.H264Config()
 	h264.IDRPeriod = c.GopLength
+	h264.MaxNumRefFrames = 1
 	h264.SetOutputAUD(false)
 	h264.SetRepeatSPSPPS(true)
 	h264.SetDisableSPSPPS(false)
@@ -390,11 +434,20 @@ func (e *Encoder) encodePicture(pic *NvEncPicParams) error {
 	return e.call(e.fns.NvEncEncodePicture, "encode entry point", e.session, uintptr(unsafe.Pointer(pic)))
 }
 
+func (e *Encoder) ForceKeyFrame() {
+	e.forceIDR.Store(true)
+}
+
 func (e *Encoder) submitFrame() error {
+	var flags uint32
+	if e.forceIDR.Swap(false) {
+		flags = uint32(NvEncPicFlagForceIDR | NvEncPicFlagOutputSPSPPS)
+	}
 	return e.encodePicture(&NvEncPicParams{
 		Version:         NvEncPicParamsVersion,
 		InputWidth:      uint32(e.width),
 		InputHeight:     uint32(e.height),
+		EncodePicFlags:  flags,
 		InputBuffer:     e.input,
 		OutputBitstream: e.output,
 		BufferFmt:       NvEncBufferFormatNV12,

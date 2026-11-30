@@ -5,6 +5,7 @@ package vaapi
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"unsafe"
 
 	"github.com/oops1/go.264/internal/decoder"
@@ -49,8 +50,10 @@ type Encoder struct {
 	entrypoint Entrypoint
 	levelIDC   uint8
 
-	config  uint32
-	context uint32
+	config        uint32
+	context       uint32
+	packedHeaders uint32
+	rateControl   uint32
 
 	width, height     int
 	alignedWidth      int
@@ -73,7 +76,11 @@ type Encoder struct {
 	prevRef     PictureH264
 	nextSlot    int
 
-	headers []byte
+	sps       *syntax.SPS
+	pps       *syntax.PPS
+	spsAnnexB []byte
+	ppsAnnexB []byte
+	headers   []byte
 
 	closed bool
 }
@@ -102,21 +109,42 @@ func openUnguarded(cfg Config) (*Encoder, error) {
 	if err := loadLibrary(); err != nil {
 		return nil, err
 	}
-	disp, choice, entry, err := openEncodeDisplay()
-	if err != nil {
-		return nil, err
-	}
-	e, err := openHere(disp, choice, entry, cfg)
-	if err != nil {
+	var lastErr error
+	for _, path := range renderNodeCandidates() {
+		disp, err := openDisplayAt(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		candidates, err := disp.findEncodeCandidates()
+		if err != nil {
+			lastErr = fmt.Errorf("vaapi: %s (%s): %w", path, disp.vendor, err)
+			disp.close()
+			continue
+		}
+		for _, cand := range candidates {
+			e, err := openHere(disp, cand.choice, cand.entrypoint, cfg)
+			if err != nil {
+				lastErr = fmt.Errorf("vaapi: %s (%s), profile %d, %s: %w", path, disp.vendor, int32(cand.choice.profile), cand.entrypoint, err)
+				continue
+			}
+			if err := e.selfTest(); err != nil {
+				where := e.Describe()
+				e.releaseHere()
+				lastErr = fmt.Errorf("vaapi: %s is advertised but a test frame failed: %w", where, err)
+				continue
+			}
+			return e, nil
+		}
 		disp.close()
-		return nil, err
 	}
-	if err := e.selfTest(); err != nil {
-		where := e.Describe()
-		e.Close()
-		return nil, fmt.Errorf("vaapi: %s is advertised but a test frame failed: %w", where, err)
+	if lastErr == nil {
+		lastErr = errors.New("vaapi: no DRM render node was found")
 	}
-	return e, nil
+	return nil, lastErr
 }
 
 func (e *Encoder) Describe() string {
@@ -200,7 +228,7 @@ func openHere(disp *display, choice profileChoice, entry Entrypoint, cfg Config)
 	if err != nil {
 		return nil, err
 	}
-	vaConfig, err := disp.createConfig(choice.profile, entry)
+	vaConfig, packedHeaders, rateControl, err := disp.createConfig(choice.profile, entry)
 	if err != nil {
 		return nil, err
 	}
@@ -213,6 +241,8 @@ func openHere(disp *display, choice profileChoice, entry Entrypoint, cfg Config)
 		entrypoint:    entry,
 		levelIDC:      levelIDC,
 		config:        vaConfig,
+		packedHeaders: packedHeaders,
+		rateControl:   rateControl,
 		width:         cfg.Width,
 		height:        cfg.Height,
 		alignedWidth:  alignedW,
@@ -347,16 +377,53 @@ func (e *Encoder) encodeHere(i420 []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer vaDestroyBuffer(e.disp.handle, codedBuf)
+
+	var frameBufs [10]uint32
+	nFrameBufs := 0
+	defer func() {
+		for i := 0; i < nFrameBufs; i++ {
+			vaDestroyBuffer(e.disp.handle, frameBufs[i])
+		}
+	}()
+	track := func(id uint32) {
+		if id != 0 && nFrameBufs < len(frameBufs) {
+			frameBufs[nFrameBufs] = id
+			nFrameBufs++
+		}
+	}
 
 	if err := check("vaBeginPicture", vaBeginPicture(e.disp.handle, e.context, e.srcSurface)); err != nil {
-		vaDestroyBuffer(e.disp.handle, codedBuf)
 		return nil, err
 	}
 
 	if isIDR {
-		if err := e.renderSequence(); err != nil {
-			vaDestroyBuffer(e.disp.handle, codedBuf)
+		buf, err := e.renderSequence()
+		track(buf)
+		if err != nil {
 			return nil, err
+		}
+		if e.packedHeaders&PackedHeaderSequence != 0 {
+			if err := e.ensureParameterSets(); err != nil {
+				return nil, err
+			}
+			pBuf, dBuf, err := e.renderPackedHeader(EncPackedHeaderSequence, e.spsAnnexB, uint32(len(e.spsAnnexB)*8), true)
+			track(pBuf)
+			track(dBuf)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if e.packedHeaders&PackedHeaderPicture != 0 {
+			if err := e.ensureParameterSets(); err != nil {
+				return nil, err
+			}
+			pBuf, dBuf, err := e.renderPackedHeader(EncPackedHeaderPicture, e.ppsAnnexB, uint32(len(e.ppsAnnexB)*8), true)
+			track(pBuf)
+			track(dBuf)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -367,26 +434,37 @@ func (e *Encoder) encodeHere(i420 []byte) ([]byte, error) {
 		BottomFieldOrderCnt: e.picOrderCnt(),
 	}
 
-	if err := e.renderPicture(codedBuf, currPic, isIDR); err != nil {
-		vaDestroyBuffer(e.disp.handle, codedBuf)
+	picBuf, err := e.renderPicture(codedBuf, currPic, isIDR)
+	track(picBuf)
+	if err != nil {
 		return nil, err
 	}
-	if err := e.renderSlice(isIDR); err != nil {
-		vaDestroyBuffer(e.disp.handle, codedBuf)
+	if e.packedHeaders&PackedHeaderSlice != 0 {
+		sliceHdr, sliceBits, err := e.packedSliceHeader(isIDR)
+		if err != nil {
+			return nil, err
+		}
+		pBuf, dBuf, err := e.renderPackedHeader(EncPackedHeaderSlice, sliceHdr, sliceBits, false)
+		track(pBuf)
+		track(dBuf)
+		if err != nil {
+			return nil, err
+		}
+	}
+	sliceBuf, err := e.renderSlice(isIDR)
+	track(sliceBuf)
+	if err != nil {
 		return nil, err
 	}
 
 	if err := check("vaEndPicture", vaEndPicture(e.disp.handle, e.context)); err != nil {
-		vaDestroyBuffer(e.disp.handle, codedBuf)
 		return nil, err
 	}
 	if err := check("vaSyncSurface", vaSyncSurface(e.disp.handle, e.srcSurface)); err != nil {
-		vaDestroyBuffer(e.disp.handle, codedBuf)
 		return nil, err
 	}
 
 	out, err := e.readCodedBuffer(codedBuf)
-	vaDestroyBuffer(e.disp.handle, codedBuf)
 	if err != nil {
 		return nil, err
 	}
@@ -490,7 +568,30 @@ func (e *Encoder) createCodedBuffer() (uint32, error) {
 	return buf, nil
 }
 
-func (e *Encoder) renderSequence() error {
+func (e *Encoder) renderPackedHeader(kind uint32, data []byte, bitLength uint32, hasEmulationBytes bool) (paramBuf, dataBuf uint32, err error) {
+	param := EncPackedHeaderParameterBuffer{
+		Type:      kind,
+		BitLength: bitLength,
+	}
+	if hasEmulationBytes {
+		param.HasEmulationBytes = 1
+	}
+	if err := check("vaCreateBuffer(packed-param)", vaCreateBuffer(e.disp.handle, e.context, int32(BufferTypeEncPackedHeaderParameter),
+		uint32(unsafe.Sizeof(param)), 1, unsafe.Pointer(&param), &paramBuf)); err != nil {
+		return 0, 0, err
+	}
+	if err := check("vaCreateBuffer(packed-data)", vaCreateBuffer(e.disp.handle, e.context, int32(BufferTypeEncPackedHeaderData),
+		uint32(len(data)), 1, unsafe.Pointer(&data[0]), &dataBuf)); err != nil {
+		return paramBuf, 0, err
+	}
+	bufs := [2]uint32{paramBuf, dataBuf}
+	if err := check("vaRenderPicture(packed)", vaRenderPicture(e.disp.handle, e.context, unsafe.Pointer(&bufs[0]), int32(len(bufs)))); err != nil {
+		return paramBuf, dataBuf, err
+	}
+	return paramBuf, dataBuf, nil
+}
+
+func (e *Encoder) renderSequence() (uint32, error) {
 	var seq EncSequenceParameterBufferH264
 	seq.LevelIDC = e.levelIDC
 	seq.PictureWidthInMbs = uint16(e.mbWidth)
@@ -515,12 +616,12 @@ func (e *Encoder) renderSequence() error {
 	var buf uint32
 	if err := check("vaCreateBuffer(seq)", vaCreateBuffer(e.disp.handle, e.context, int32(BufferTypeEncSequenceParameter),
 		uint32(unsafe.Sizeof(seq)), 1, unsafe.Pointer(&seq), &buf)); err != nil {
-		return err
+		return 0, err
 	}
-	return check("vaRenderPicture(seq)", vaRenderPicture(e.disp.handle, e.context, unsafe.Pointer(&buf), 1))
+	return buf, check("vaRenderPicture(seq)", vaRenderPicture(e.disp.handle, e.context, unsafe.Pointer(&buf), 1))
 }
 
-func (e *Encoder) renderPicture(codedBuf uint32, currPic PictureH264, isIDR bool) error {
+func (e *Encoder) renderPicture(codedBuf uint32, currPic PictureH264, isIDR bool) (uint32, error) {
 	var pic EncPictureParameterBufferH264
 	pic.CurrPic = currPic
 	for i := range pic.ReferenceFrames {
@@ -540,12 +641,12 @@ func (e *Encoder) renderPicture(codedBuf uint32, currPic PictureH264, isIDR bool
 	var buf uint32
 	if err := check("vaCreateBuffer(pic)", vaCreateBuffer(e.disp.handle, e.context, int32(BufferTypeEncPictureParameter),
 		uint32(unsafe.Sizeof(pic)), 1, unsafe.Pointer(&pic), &buf)); err != nil {
-		return err
+		return 0, err
 	}
-	return check("vaRenderPicture(pic)", vaRenderPicture(e.disp.handle, e.context, unsafe.Pointer(&buf), 1))
+	return buf, check("vaRenderPicture(pic)", vaRenderPicture(e.disp.handle, e.context, unsafe.Pointer(&buf), 1))
 }
 
-func (e *Encoder) renderSlice(isIDR bool) error {
+func (e *Encoder) renderSlice(isIDR bool) (uint32, error) {
 	var slice EncSliceParameterBufferH264
 	slice.NumMacroblocks = uint32(e.mbWidth * e.mbHeight)
 	for i := range slice.RefPicList0 {
@@ -568,9 +669,9 @@ func (e *Encoder) renderSlice(isIDR bool) error {
 	var buf uint32
 	if err := check("vaCreateBuffer(slice)", vaCreateBuffer(e.disp.handle, e.context, int32(BufferTypeEncSliceParameter),
 		uint32(unsafe.Sizeof(slice)), 1, unsafe.Pointer(&slice), &buf)); err != nil {
-		return err
+		return 0, err
 	}
-	return check("vaRenderPicture(slice)", vaRenderPicture(e.disp.handle, e.context, unsafe.Pointer(&buf), 1))
+	return buf, check("vaRenderPicture(slice)", vaRenderPicture(e.disp.handle, e.context, unsafe.Pointer(&buf), 1))
 }
 
 const maxCodedBufferSegments = 4096

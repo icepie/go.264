@@ -3,6 +3,8 @@
 package go264
 
 import (
+	"errors"
+
 	"github.com/oops1/go.264/internal/hwaccel"
 	"github.com/oops1/go.264/internal/hwaccel/videotoolbox"
 )
@@ -11,14 +13,23 @@ const videoToolboxBackend = "videotoolbox"
 
 func init() {
 	hwaccel.Register(hwaccel.Backend{
-		Name:        videoToolboxBackend,
-		ProbeEncode: openVideoToolboxEncoder,
+		Name:             videoToolboxBackend,
+		ProbeEncode:      openVideoToolboxEncoder,
+		ProbeEncodeError: openVideoToolboxEncoderError,
 	})
 }
 
 func openVideoToolboxEncoder(p hwaccel.EncoderParams) (hwaccel.Encoder, bool) {
-	if !videotoolbox.Loaded() {
+	enc, err := openVideoToolboxEncoderError(p)
+	if err != nil {
 		return nil, false
+	}
+	return enc, true
+}
+
+func openVideoToolboxEncoderError(p hwaccel.EncoderParams) (hwaccel.Encoder, error) {
+	if !videotoolbox.Loaded() {
+		return nil, errors.New("VideoToolbox framework is not available")
 	}
 	num, den := p.FPSNum, p.FPSDen
 	if num <= 0 || den <= 0 {
@@ -34,7 +45,7 @@ func openVideoToolboxEncoder(p hwaccel.EncoderParams) (hwaccel.Encoder, bool) {
 		BitrateBitsPerSecond: p.BitrateKbps * 1000,
 	})
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
-	return encoder, true
+	return encoder, nil
 }

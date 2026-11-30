@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"strings"
 
 	"github.com/oops1/go.264/internal/decoder"
 	"github.com/oops1/go.264/internal/encoder"
@@ -201,12 +202,13 @@ const (
 type Region = encoder.Region
 
 type Encoder struct {
-	cpu     *encoder.Encoder
-	hw      hwaccel.Encoder
-	backend string
-	closed  bool
-	width   int
-	height  int
+	cpu            *encoder.Encoder
+	hw             hwaccel.Encoder
+	backend        string
+	fallbackReason string
+	closed         bool
+	width          int
+	height         int
 
 	sps []byte
 	pps []byte
@@ -240,7 +242,7 @@ func (e *Encoder) checkFrame(f *Frame) error {
 func NewEncoder(cfg EncoderConfig) (*Encoder, error) {
 	e := &Encoder{backend: "cpu", width: cfg.Width, height: cfg.Height}
 	if !cfg.ForceSoftware && !cfg.needsSoftware() {
-		if hw, name, ok := hwaccel.OpenEncoder(hwaccel.EncoderParams{
+		hw, name, failures, ok := hwaccel.OpenEncoderDetailed(hwaccel.EncoderParams{
 			Width:   cfg.Width,
 			Height:  cfg.Height,
 			FPSNum:  cfg.FPSNum,
@@ -249,10 +251,18 @@ func NewEncoder(cfg EncoderConfig) (*Encoder, error) {
 			QP:      cfg.QP,
 
 			BitrateKbps: cfg.BitrateKbps,
-		}); ok {
+		})
+		if ok {
 			e.hw = hw
 			e.backend = name
 			return e, nil
+		}
+		if len(failures) > 0 {
+			parts := make([]string, 0, len(failures))
+			for _, f := range failures {
+				parts = append(parts, f.Backend+": "+f.Err.Error())
+			}
+			e.fallbackReason = strings.Join(parts, "; ")
 		}
 	}
 	cpu, err := encoder.New(encoder.Config{
@@ -305,6 +315,10 @@ func NewEncoder(cfg EncoderConfig) (*Encoder, error) {
 }
 
 func (e *Encoder) Backend() string { return e.backend }
+
+// HardwareFallbackReason returns the diagnostic reason(s) hardware backends
+// were skipped when NewEncoder fell back to the CPU encoder.
+func (e *Encoder) HardwareFallbackReason() string { return e.fallbackReason }
 
 // Headers returns the current Annex-B sequence and picture parameter sets
 // without encoding or advancing a picture. Software encoder headers are

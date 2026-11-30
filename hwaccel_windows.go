@@ -1,6 +1,8 @@
 package go264
 
 import (
+	"errors"
+
 	"github.com/oops1/go.264/internal/hwaccel"
 	"github.com/oops1/go.264/internal/hwaccel/mf"
 )
@@ -9,8 +11,9 @@ const mediaFoundationBackend = "mediafoundation"
 
 func init() {
 	hwaccel.Register(hwaccel.Backend{
-		Name:        mediaFoundationBackend,
-		ProbeEncode: openMediaFoundationEncoder,
+		Name:             mediaFoundationBackend,
+		ProbeEncode:      openMediaFoundationEncoder,
+		ProbeEncodeError: openMediaFoundationEncoderError,
 	})
 }
 
@@ -28,6 +31,8 @@ func defaultBitrateBitsPerSecond(p hwaccel.EncoderParams) int {
 	}
 	pixels := p.Width * p.Height
 	rate := pixels * num / den / 10
+	qp := hwaccel.ConstantQP(p.QP)
+	rate = rate * (52 - qp) / 26
 	if rate < 100000 {
 		rate = 100000
 	}
@@ -35,8 +40,16 @@ func defaultBitrateBitsPerSecond(p hwaccel.EncoderParams) int {
 }
 
 func openMediaFoundationEncoder(p hwaccel.EncoderParams) (hwaccel.Encoder, bool) {
-	if !mf.Loaded() {
+	enc, err := openMediaFoundationEncoderError(p)
+	if err != nil {
 		return nil, false
+	}
+	return enc, true
+}
+
+func openMediaFoundationEncoderError(p hwaccel.EncoderParams) (hwaccel.Encoder, error) {
+	if !mf.Loaded() {
+		return nil, errors.New("mfplat.dll is not available")
 	}
 	num, den := p.FPSNum, p.FPSDen
 	if num <= 0 || den <= 0 {
@@ -49,15 +62,18 @@ func openMediaFoundationEncoder(p hwaccel.EncoderParams) (hwaccel.Encoder, bool)
 		FPSDen:               den,
 		BitrateBitsPerSecond: defaultBitrateBitsPerSecond(p),
 		Profile:              mf.AVEncH264VProfileMain,
+		GOPSize:              p.GOPSize,
+		LowLatency:           true,
+		AllowBitrateFallback: true,
 	}
 	if p.BitrateKbps <= 0 {
 		format.QP = hwaccel.ConstantQP(p.QP)
 	}
 	enc, err := mf.OpenEncoder(format, true)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
-	return &mediaFoundationEncoder{enc: enc}, true
+	return &mediaFoundationEncoder{enc: enc}, nil
 }
 
 func joinPackets(packets [][]byte) []byte {
@@ -93,4 +109,8 @@ func (e *mediaFoundationEncoder) Drain() ([]byte, error) {
 
 func (e *mediaFoundationEncoder) Close() error {
 	return e.enc.Close()
+}
+
+func (e *mediaFoundationEncoder) ForceKeyFrame() {
+	e.enc.ForceKeyFrame()
 }
