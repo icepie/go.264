@@ -76,7 +76,7 @@ func TestEncoderPrefersTheHardwareBackendWhenItOpens(t *testing.T) {
 	if enc.Backend() == "cpu" {
 		t.Skip("no hardware encoder could be opened on this machine")
 	}
-	if enc.Backend() != mediaFoundationBackend {
+	if enc.Backend() != mediaFoundationBackend && enc.Backend() != "nvenc" {
 		t.Fatalf("the encoder chose backend %q", enc.Backend())
 	}
 

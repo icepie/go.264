@@ -1,4 +1,4 @@
-//go:build linux && (amd64 || arm64)
+//go:build (linux && (amd64 || arm64)) || (windows && amd64)
 
 package nvenc
 
@@ -81,7 +81,7 @@ func LoadCUDA() error {
 			}
 		}()
 
-		handle, err := purego.Dlopen("libcuda.so.1", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		handle, err := openDriverLibrary(cudaLibraryName)
 		if err != nil {
 			loadErr = fmt.Errorf("nvenc: cuda driver not available: %w", err)
 			return

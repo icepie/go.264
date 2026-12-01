@@ -40,7 +40,7 @@ Working today:
 | Level selection | from the picture size, the reference count, the bitrate and the buffer |
 | Slices | any count, encoded in parallel; with CABAC they are what runs in parallel, ten times faster on twenty threads for 2 to 12 per cent more bits |
 | Rows in parallel | with CAVLC every picture of 1024 macroblocks or more is coded as a wavefront of macroblock rows on all threads, bit for bit what raster order writes, so one slice is as fast as sixteen; at 3440x1440 in four slices the 95th percentile of a screen session falls from 139 to 38 ms |
-| Hardware acceleration | encoding on Windows through Media Foundation, on 64-bit Linux through NVENC and VA-API with nothing to import - NVENC proven on an RTX 5060 Ti, VA-API on Intel Gen9 through the free iHD driver; decoding on Windows through Direct3D, nine times our own decoder at 1080p. No cgo on any path |
+| Hardware acceleration | encoding on Windows amd64 through native NVENC and Media Foundation, on 64-bit Linux through NVENC and VA-API with nothing to import - NVENC proven on an RTX 5060 Ti, VA-API on Intel Gen9 through the free iHD driver; decoding on Windows through Direct3D, nine times our own decoder at 1080p. No cgo on any path |
 | Bitrate targeted rate control | complete, and under a buffer model the long run rate never exceeds the request |
 | Constant quality | a rate factor on the quantiser scale instead of a bit budget, 1.9 dB better than a fixed quantiser at the same rate over a ten second screencast session |
 | Complexity estimate | taken from the source pictures before the encode, so it does not know the quantiser, for 0.6 per cent of the encode |
@@ -71,7 +71,9 @@ is nothing to import. Whenever a configuration allows, the encoder tries
 NVENC, then VA-API (Intel and AMD), then the processor. On macOS amd64 and
 arm64 it requires the system VideoToolbox hardware H.264 encoder, then
 falls back to the processor when hardware is unavailable or busy. Windows
-uses Media Foundation before the processor. Unsupported architectures use
+amd64 prefers native NVENC when an NVIDIA encoder is available, then uses Media
+Foundation before the processor. The Windows NVENC loader is System32-only and
+requires no CUDA SDK or cgo. Unsupported architectures use
 the processor directly.
 
 The hardware backends load system frameworks or driver libraries at run

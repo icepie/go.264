@@ -10,6 +10,7 @@ import (
 const mediaFoundationBackend = "mediafoundation"
 
 func init() {
+	registerNativeWindowsEncoder()
 	hwaccel.Register(hwaccel.Backend{
 		Name:             mediaFoundationBackend,
 		ProbeEncode:      openMediaFoundationEncoder,

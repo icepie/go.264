@@ -1,4 +1,4 @@
-//go:build linux && (amd64 || arm64)
+//go:build (linux && (amd64 || arm64)) || (windows && amd64)
 
 package nvenc
 
@@ -12,8 +12,6 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-const encodeLibraryName = "libnvidia-encode.so.1"
-
 var (
 	libraryOnce sync.Once
 	libraryErr  error
@@ -24,7 +22,7 @@ var (
 
 func loadEncodeLibrary() error {
 	libraryOnce.Do(func() {
-		h, err := purego.Dlopen(encodeLibraryName, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		h, err := openDriverLibrary(encodeLibraryName)
 		if err != nil {
 			libraryErr = errors.New("nvenc: " + encodeLibraryName + " is not available: " + err.Error())
 			return
@@ -307,11 +305,19 @@ func (e *Encoder) presetConfig() (*NvEncPresetConfig, GUID, NvEncTuningInfo, err
 			preset.PresetCfg.Version = NvEncConfigVersion
 			presetGUID := cand.preset
 			presetLow, presetHigh := guidWords(&presetGUID)
-			err := e.call(e.fns.NvEncGetEncodePresetConfigEx, "preset entry point", e.session,
-				codecLow, codecHigh,
-				presetLow, presetHigh,
-				uintptr(cand.tuning),
-				uintptr(unsafe.Pointer(preset)))
+			var err error
+			if runtime.GOOS == "windows" {
+				// Win64 passes 16-byte GUID values indirectly, unlike SysV AMD64.
+				err = e.call(e.fns.NvEncGetEncodePresetConfigEx, "preset entry point", e.session,
+					uintptr(unsafe.Pointer(&NvEncCodecH264GUID)), uintptr(unsafe.Pointer(&presetGUID)),
+					uintptr(cand.tuning), uintptr(unsafe.Pointer(preset)))
+			} else {
+				err = e.call(e.fns.NvEncGetEncodePresetConfigEx, "preset entry point", e.session,
+					codecLow, codecHigh, presetLow, presetHigh,
+					uintptr(cand.tuning), uintptr(unsafe.Pointer(preset)))
+			}
+			runtime.KeepAlive(presetGUID)
+			runtime.KeepAlive(preset)
 			if err == nil {
 				return preset, cand.preset, cand.tuning, nil
 			}
@@ -325,10 +331,17 @@ func (e *Encoder) presetConfig() (*NvEncPresetConfig, GUID, NvEncTuningInfo, err
 			preset.PresetCfg.Version = NvEncConfigVersion
 			presetGUID := cand
 			presetLow, presetHigh := guidWords(&presetGUID)
-			err := e.call(e.fns.NvEncGetEncodePresetConfig, "legacy preset entry point", e.session,
-				codecLow, codecHigh,
-				presetLow, presetHigh,
-				uintptr(unsafe.Pointer(preset)))
+			var err error
+			if runtime.GOOS == "windows" {
+				err = e.call(e.fns.NvEncGetEncodePresetConfig, "legacy preset entry point", e.session,
+					uintptr(unsafe.Pointer(&NvEncCodecH264GUID)), uintptr(unsafe.Pointer(&presetGUID)),
+					uintptr(unsafe.Pointer(preset)))
+			} else {
+				err = e.call(e.fns.NvEncGetEncodePresetConfig, "legacy preset entry point", e.session,
+					codecLow, codecHigh, presetLow, presetHigh, uintptr(unsafe.Pointer(preset)))
+			}
+			runtime.KeepAlive(presetGUID)
+			runtime.KeepAlive(preset)
 			if err == nil {
 				return preset, cand, NvEncTuningInfoUndefined, nil
 			}
