@@ -47,6 +47,7 @@ Working today:
 | Adaptive quantisation | by macroblock variance, and off by default: it costs 1.8 dB at equal rate on scrolling text, which is what a remote desktop carries |
 | Mode decision | rate-distortion, with an early skip test that pays for itself six times over on screen content |
 | SIMD kernels | transformed differences, six-tap and bilinear interpolation, block matching, the 4x4 transform and quantisation |
+| ARM64 NEON | SAD, SATD, six-tap interpolation, 4x4 quantisation and block copies. Build with `-tags purego` to use scalar kernels. |
 | Scaling matrices | resolved and applied in both directions; the JVT defaults save 8 to 18 per cent of the bits |
 | Intra refresh | a sweeping band of intra macroblocks, motion constrained so the refreshed area is never reinfected |
 | Deblocking control | on, off, or kept inside slices, with both offsets |

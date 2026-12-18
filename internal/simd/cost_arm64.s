@@ -1,0 +1,219 @@
+//go:build !purego
+
+#include "textflag.h"
+
+// WORD encodes widening operations unavailable in the Go assembler.
+TEXT ·sadNEON(SB), NOSPLIT, $0-56
+	MOVD a+0(FP), R0
+	MOVD as+8(FP), R1
+	MOVD b+16(FP), R2
+	MOVD bs+24(FP), R3
+	MOVD w+32(FP), R4
+	MOVD h+40(FP), R5
+	VEOR V2.B16, V2.B16, V2.B16
+	CMP $8, R4
+	BEQ narrow
+	BLT tiny
+wide:
+	VLD1 (R0), [V0.B16]
+	VLD1 (R2), [V1.B16]
+	ADD R1, R0
+	ADD R3, R2
+	WORD $0x2e215002 // UABAL V2.8H, V0.8B, V1.8B
+	WORD $0x6e215002 // UABAL2 V2.8H, V0.16B, V1.16B
+	SUBS $1, R5
+	BNE wide
+	B reduce
+narrow:
+	FMOVD (R0), F0
+	FMOVD (R2), F1
+	ADD R1, R0
+	ADD R3, R2
+	WORD $0x2e215002 // UABAL V2.8H, V0.8B, V1.8B
+	SUBS $1, R5
+	BNE narrow
+	B reduce
+tiny:
+	FMOVS (R0), F0
+	FMOVS (R2), F1
+	ADD R1, R0
+	ADD R3, R2
+	WORD $0x2e215002 // UABAL V2.8H, V0.8B, V1.8B
+	SUBS $1, R5
+	BNE tiny
+reduce:
+	VUADDLV V2.H8, V2
+	FMOVS F2, R0
+	MOVD R0, ret+48(FP)
+	RET
+
+// Four rows per pass. For size 8 the upper four lanes process the
+// adjacent block independently. FMOVS clears them for size 4.
+TEXT ·satdNEON(SB), NOSPLIT, $0-48
+	MOVD a+0(FP), R0
+	MOVD as+8(FP), R1
+	MOVD b+16(FP), R2
+	MOVD bs+24(FP), R3
+	MOVD size+32(FP), R4
+	MOVD $0, R5
+	CMP $4, R4
+	BEQ small
+large:
+	FMOVD (R0), F0
+	FMOVD (R2), F4
+	ADD R1, R0
+	ADD R3, R2
+	FMOVD (R0), F1
+	FMOVD (R2), F5
+	ADD R1, R0
+	ADD R3, R2
+	FMOVD (R0), F2
+	FMOVD (R2), F6
+	ADD R1, R0
+	ADD R3, R2
+	FMOVD (R0), F3
+	FMOVD (R2), F7
+	ADD R1, R0
+	ADD R3, R2
+	B transform
+small:
+	FMOVS (R0), F0
+	FMOVS (R2), F4
+	ADD R1, R0
+	ADD R3, R2
+	FMOVS (R0), F1
+	FMOVS (R2), F5
+	ADD R1, R0
+	ADD R3, R2
+	FMOVS (R0), F2
+	FMOVS (R2), F6
+	ADD R1, R0
+	ADD R3, R2
+	FMOVS (R0), F3
+	FMOVS (R2), F7
+	ADD R1, R0
+	ADD R3, R2
+transform:
+	WORD $0x2e242000 // USUBL V0.8H, V0.8B, V4.8B
+	WORD $0x2e252021 // USUBL V1.8H, V1.8B, V5.8B
+	WORD $0x2e262042 // USUBL V2.8H, V2.8B, V6.8B
+	WORD $0x2e272063 // USUBL V3.8H, V3.8B, V7.8B
+	// vertical Hadamard butterfly
+	VADD V1.H8, V0.H8, V4.H8
+	VSUB V1.H8, V0.H8, V5.H8
+	VADD V3.H8, V2.H8, V6.H8
+	VSUB V3.H8, V2.H8, V7.H8
+	VADD V6.H8, V4.H8, V0.H8
+	VSUB V6.H8, V4.H8, V1.H8
+	VADD V7.H8, V5.H8, V2.H8
+	VSUB V7.H8, V5.H8, V3.H8
+	// Transpose each 4x4 block.
+	VTRN1 V1.H8, V0.H8, V4.H8
+	VTRN2 V1.H8, V0.H8, V5.H8
+	VTRN1 V3.H8, V2.H8, V6.H8
+	VTRN2 V3.H8, V2.H8, V7.H8
+	VTRN1 V6.S4, V4.S4, V0.S4
+	VTRN2 V6.S4, V4.S4, V2.S4
+	VTRN1 V7.S4, V5.S4, V1.S4
+	VTRN2 V7.S4, V5.S4, V3.S4
+	// horizontal Hadamard butterfly
+	VADD V1.H8, V0.H8, V4.H8
+	VSUB V1.H8, V0.H8, V5.H8
+	VADD V3.H8, V2.H8, V6.H8
+	VSUB V3.H8, V2.H8, V7.H8
+	VADD V6.H8, V4.H8, V0.H8
+	VSUB V6.H8, V4.H8, V1.H8
+	VADD V7.H8, V5.H8, V2.H8
+	VSUB V7.H8, V5.H8, V3.H8
+	VABS V0.H8, V0.H8
+	VABS V1.H8, V1.H8
+	VABS V2.H8, V2.H8
+	VABS V3.H8, V3.H8
+	VADD V1.H8, V0.H8, V0.H8
+	VADD V3.H8, V2.H8, V2.H8
+	VADD V2.H8, V0.H8, V0.H8
+	VUADDLV V0.H8, V0
+	FMOVS F0, R6
+	ADD R6, R5
+	SUBS $4, R4
+	BNE large
+	// Each block sum is even (all 16 coefficients have equal parity).
+	LSR $1, R5
+	MOVD R5, ret+40(FP)
+	RET
+
+// Quantize magnitudes, then restore sign via (value XOR mask) - mask.
+TEXT ·quantNEON(SB), NOSPLIT, $0-24
+	MOVD b+0(FP), R0
+	MOVD mf+8(FP), R1
+	MOVW f+16(FP), R2
+	MOVW shift+20(FP), R3
+	VLD1 (R0), [V0.S4,V1.S4,V2.S4,V3.S4]
+	VLD1 (R1), [V4.S4,V5.S4,V6.S4,V7.S4]
+	VDUP R2, V20.S4
+	VDUP R3, V21.S4
+	VSSHR $31, V0.S4, V16.S4
+	VSSHR $31, V1.S4, V17.S4
+	VSSHR $31, V2.S4, V18.S4
+	VSSHR $31, V3.S4, V19.S4
+	VABS V0.S4, V0.S4
+	VABS V1.S4, V1.S4
+	VABS V2.S4, V2.S4
+	VABS V3.S4, V3.S4
+	VMUL V4.S4, V0.S4, V0.S4
+	VMUL V5.S4, V1.S4, V1.S4
+	VMUL V6.S4, V2.S4, V2.S4
+	VMUL V7.S4, V3.S4, V3.S4
+	VADD V20.S4, V0.S4, V0.S4
+	VADD V20.S4, V1.S4, V1.S4
+	VADD V20.S4, V2.S4, V2.S4
+	VADD V20.S4, V3.S4, V3.S4
+	VSSHL V21.S4, V0.S4, V0.S4
+	VSSHL V21.S4, V1.S4, V1.S4
+	VSSHL V21.S4, V2.S4, V2.S4
+	VSSHL V21.S4, V3.S4, V3.S4
+	VEOR V16.B16, V0.B16, V0.B16
+	VEOR V17.B16, V1.B16, V1.B16
+	VEOR V18.B16, V2.B16, V2.B16
+	VEOR V19.B16, V3.B16, V3.B16
+	VSUB V16.S4, V0.S4, V0.S4
+	VSUB V17.S4, V1.S4, V1.S4
+	VSUB V18.S4, V2.S4, V2.S4
+	VSUB V19.S4, V3.S4, V3.S4
+	VST1 [V0.S4,V1.S4,V2.S4,V3.S4], (R0)
+	RET
+
+TEXT ·copyNEON(SB), NOSPLIT, $0-48
+	MOVD dst+0(FP), R0
+	MOVD ds+8(FP), R1
+	MOVD src+16(FP), R2
+	MOVD ss+24(FP), R3
+	MOVD w+32(FP), R4
+	MOVD h+40(FP), R5
+	CMP $8, R4
+	BEQ copy8
+	BLT copy4
+copy16:
+	VLD1 (R2), [V0.B16]
+	VST1 [V0.B16], (R0)
+	ADD R3, R2
+	ADD R1, R0
+	SUBS $1, R5
+	BNE copy16
+	RET
+copy8:
+	FMOVD (R2), F0
+	FMOVD F0, (R0)
+	ADD R3, R2
+	ADD R1, R0
+	SUBS $1, R5
+	BNE copy8
+	RET
+copy4:
+	FMOVS (R2), F0
+	FMOVS F0, (R0)
+	ADD R3, R2
+	ADD R1, R0
+	SUBS $1, R5
+	BNE copy4
+	RET
